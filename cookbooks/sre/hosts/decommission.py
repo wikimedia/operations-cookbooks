@@ -29,6 +29,7 @@ from cookbooks.sre.hosts import (
     COMMON_STEPS_KEY,
     DEPLOYMENT_CHARTS_REPO_PATH,
     AUTHDNS_REPO_PATH,
+    LEGACY_VLANS,
 )
 from cookbooks.sre.network import configure_switch_interfaces, run_homer
 
@@ -147,7 +148,6 @@ class DecommissionHost(CookbookBase):
                             help='Bypass the default limit of 5 hosts at a time, but only up to 20 hosts.')
         parser.add_argument('--keep-mgmt-dns', action='store_true',
                             help='Do not remove DNS names from management addresses')
-        parser.add_argument('--homer', action='store_true', help='Use Homer to configure the switches')
 
         return parser
 
@@ -236,7 +236,6 @@ class DecommissionHostRunner(CookbookRunnerBase):  # pylint: disable=too-many-in
 
         self.spicerack = spicerack
         self.task_id = args.task_id
-        self.homer = args.homer
         self.keep_mgmt_dns = args.keep_mgmt_dns
         self.puppet_server = spicerack.puppet_server().remote_hosts
         self.kerberos_kadmin = self.remote.query(KERBEROS_KADMIN_CUMIN_ALIAS)
@@ -333,19 +332,27 @@ class DecommissionHostRunner(CookbookRunnerBase):  # pylint: disable=too-many-in
                     '**Failed to power off, manual intervention required**: {e}'
                     .format(e=e))
 
+            old_vlan = str(netbox_server.access_vlan)
+            cleanup_bgp = netbox_data['custom_fields']['bgp']
             update_netbox(netbox, netbox_data, self.keep_mgmt_dns, self.spicerack.dry_run)
             self.spicerack.actions[fqdn].success(
                 '[Netbox] Set status to Decommissioning, deleted all non-mgmt IPs,  '
                 'updated switch interfaces (disabled, removed vlans, etc)')
 
-            # Find switch vendor, as we force Homer usage if it is Nokia
             nb_switch = netbox.api.dcim.devices.get(name=netbox_server.switches[0])
-            if self.homer or nb_switch.device_type.manufacturer.slug == "nokia":
+            # If the server is connected to a VC run the legacy Junos port configuration
+            if nb_switch.virtual_chassis:
+                configure_switch_interfaces(self.remote, netbox, netbox_data, self.spicerack.verbose)
+            # Run Homer for everything else - this will take care of BGP on the ToR if needed too
+            else:
                 run_homer(queries=[f'{hostname}.*' for hostname in netbox_server.switches],
                           dry_run=self.spicerack.dry_run)
-            else:
-                configure_switch_interfaces(self.remote, netbox, netbox_data, self.spicerack.verbose)
             self.spicerack.actions[fqdn].success('Configured the linked switch interface(s)')
+
+            # If BGP was configured on the core routers (BGP + legacy vlan) remove it there using Homer
+            if cleanup_bgp and old_vlan in LEGACY_VLANS:
+                run_homer(queries=[f"cr*-{netbox_data['site']['slug']}.*"], dry_run=self.spicerack.dry_run)
+                self.spicerack.actions[fqdn].success('BGP removed from the core routers')
 
         if not self.spicerack.dry_run:
             logger.info('Sleeping for 20s to avoid race conditions...')
