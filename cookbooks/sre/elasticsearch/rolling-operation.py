@@ -96,6 +96,10 @@ class RollingOperation(CookbookBase):
                                  'cirrus write queue rather than checking all core datacenters (default)')
         parser.add_argument('--wait-for-confirmation', action='store_true',
                             help='Wait before manual confirmation before running the action on the next batch of nodes')
+        parser.add_argument('--ignore-active-reindex', action='store_true',
+                            help='Proceed even if an active reindex task or a 0-replica index is detected. '
+                                 'Restarting nodes during a reindex kills the copy and can make the '
+                                 '0-replica build index red.')
 
         return parser
 
@@ -142,7 +146,8 @@ class RollingOperation(CookbookBase):
             wait_for_green=wait_for_green,
             allow_yellow=allow_yellow,
             operation=operation,
-            wait_for_confirmation=args.wait_for_confirmation
+            wait_for_confirmation=args.wait_for_confirmation,
+            ignore_active_reindex=args.ignore_active_reindex
         )
 
 
@@ -151,7 +156,8 @@ class RollingOperationRunner(CookbookRunnerBase):
 
     # pylint: disable=too-many-arguments
     def __init__(self, *, spicerack, task_id, elasticsearch_clusters, clustergroup, reason, start_datetime,
-                 nodes_per_run, with_lvs, wait_for_green, allow_yellow, operation, wait_for_confirmation):
+                 nodes_per_run, with_lvs, wait_for_green, allow_yellow, operation, wait_for_confirmation,
+                 ignore_active_reindex):
         """Create rolling operation for cluster."""
         self.spicerack = spicerack
         self.task_id = task_id
@@ -168,6 +174,7 @@ class RollingOperationRunner(CookbookRunnerBase):
 
         self.operation = operation
         self.wait_for_confirmation = wait_for_confirmation
+        self.ignore_active_reindex = ignore_active_reindex
 
     @property
     def runtime_description(self):
@@ -198,6 +205,8 @@ class RollingOperationRunner(CookbookRunnerBase):
                 break
 
             puppet = self.spicerack.puppet(nodes.remote_hosts)
+
+            self.preflight_checks(puppet)
 
             logger.info('Starting work on the next batch of nodes (%s).', nodes)
             logger.info('#### Please don\'t kill this cookbook now. ####')
@@ -248,6 +257,51 @@ class RollingOperationRunner(CookbookRunnerBase):
 
             logger.info('Wait for green in %s before fetching next set of nodes', self.clustergroup)
             self.elasticsearch_clusters.wait_for_green()
+
+    def preflight_checks(self, puppet):
+        """Run safety checks before touching the batch.
+
+        Puppet must already be enabled: disable-puppet keeps a pre-existing lock message,
+        so the enable-puppet at the end of the batch would fail on message mismatch and
+        abort the cookbook after the operation already ran.
+        """
+        puppet.check_enabled()
+
+        if self.ignore_active_reindex:
+            return
+        if signals := self.active_reindex_signals():
+            raise RuntimeError(
+                'A reindex appears to be in progress: {}. Restarting nodes now would kill the reindex '
+                'task and/or make the 0-replica build index red. Coordinate with the reindex operator, '
+                'or rerun with --ignore-active-reindex.'.format('; '.join(signals)))
+
+    def active_reindex_signals(self):
+        """Look for signs of an in-progress reindex on every cluster in the group.
+
+        There are two warning signs that a reindex is running:
+        (1) an active server-side reindex task. This exists only while documents
+            are being copied.
+        (2) an open index with zero replicas. The reindexer creates the new index
+            with number_of_replicas=0 and auto_expand_replicas=false, and only
+            restores replicas after the copy completes, so this sign appears before
+            the task and outlasts it.
+        """
+        signals = []
+        # TODO: this iteration belongs behind a public spicerack accessor
+        for cluster in self.elasticsearch_clusters._clusters:  # pylint: disable=protected-access
+            tasks = cluster.make_api_call(
+                route='/_tasks', params={'actions': '*reindex*'}, http_method='GET', body={}, timeout=30)
+            task_count = sum(len(node['tasks']) for node in tasks.get('nodes', {}).values())
+            if task_count:
+                signals.append('{} active reindex task(s) on {}'.format(task_count, cluster))
+
+            indices = cluster.make_api_call(
+                route='/_cat/indices', params={'h': 'index,rep,status'}, http_method='GET', body={}, timeout=30)
+            zero_replica = sorted(row['index'] for row in indices
+                                  if row['status'] == 'open' and row['rep'] == '0')
+            if zero_replica:
+                signals.append('0-replica indices on {}: {}'.format(cluster, ', '.join(zero_replica)))
+        return signals
 
     def rolling_operation(self, nodes):
         """Performs rolling Opensearch service restarts across the cluster.
