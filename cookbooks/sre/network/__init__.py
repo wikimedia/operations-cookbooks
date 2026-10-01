@@ -3,15 +3,14 @@ import json
 import logging
 
 from collections import defaultdict
-from ipaddress import ip_address
+from ipaddress import IPv4Address, IPv6Address, ip_address
 from subprocess import CalledProcessError, run
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from spicerack.constants import KEYHOLDER_SOCK
 from spicerack.netbox import Netbox
 from spicerack.remote import Remote, RemoteHosts
 from wmflib.interactive import ask_confirmation
-
 
 __owner_team__ = "Infrastructure Foundations"
 logger = logging.getLogger(__name__)
@@ -204,11 +203,9 @@ def run_junos_commands(remote_host: RemoteHosts, conf_commands: list) -> None:
             logger.info('Change confirmed')
 
 
-def parse_results(results_raw, json_output=False, dry_run: bool = False):
+def parse_results(results_raw, json_output=False):
     """Parse a single device cumin output."""
     # Only supports 1 target device at a time
-    if dry_run:
-        return None
     result = RemoteHosts.results_to_list(results_raw)
     # If empty result (eg. interface not configured)
     if not result:
@@ -286,7 +283,7 @@ def get_junos_live_interface_config(remote_host: RemoteHosts, interface: str,
                                        print_output=print_output,
                                        print_progress_bars=False)
     try:
-        result_json = parse_results(results_raw, json_output=True, dry_run=remote_host.dry_run)
+        result_json = parse_results(results_raw, json_output=True)
         if isinstance(result_json['configuration'], list):
             old_junos = True
             interface_json = result_json['configuration'][0]['interfaces'][0]['interface'][0]
@@ -320,7 +317,7 @@ def get_junos_optics(remote_host: RemoteHosts, interface: str, print_output: boo
                                        print_output=print_output,
                                        print_progress_bars=False)
 
-    result_json = parse_results(results_raw, json_output=True, dry_run=remote_host.dry_run)
+    result_json = parse_results(results_raw, json_output=True)
     if not result_json:
         logger.error("Interface %s either incorrect or not optical", interface)
         return {}
@@ -358,7 +355,7 @@ def get_junos_interface(remote_host: RemoteHosts, interface: str, print_output: 
                                        print_output=print_output,
                                        print_progress_bars=False)
 
-    result_json = parse_results(results_raw, json_output=True, dry_run=remote_host.dry_run)
+    result_json = parse_results(results_raw, json_output=True)
     if not result_json:
         logger.error("Interface %s not found on the device", interface)
         return None
@@ -409,7 +406,7 @@ def get_junos_logs(remote_host: RemoteHosts, match: str, print_output: bool = Fa
                                        print_output=print_output,
                                        print_progress_bars=False)
 
-    result = parse_results(results_raw, dry_run=remote_host.dry_run)
+    result = parse_results(results_raw)
     if not result:
         logger.debug("No logs matching %s", match)
     return result
@@ -432,7 +429,7 @@ def get_junos_bgp_details(remote_host: RemoteHosts, peer_ip: str = '', print_out
                                        is_safe=True,
                                        print_output=print_output,
                                        print_progress_bars=False)
-    result_json = parse_results(results_raw, json_output=True, dry_run=remote_host.dry_run)
+    result_json = parse_results(results_raw, json_output=True)
     # Even if the peer is not configured some json is returned
     if not result_json:
         logger.error("Problem while trying to get data for BGP peer %s", peer_ip if peer_ip else "[ALL]")
@@ -440,7 +437,12 @@ def get_junos_bgp_details(remote_host: RemoteHosts, peer_ip: str = '', print_out
     if peer_ip and 'bgp-peer' not in result_json['bgp-information'][0]:
         return {ip_address(peer_ip): {'peer-state': 'Not configured'}}
 
-    extra_keys = ('peer-group', 'local-as', 'local-address')
+    # Either a string or a tuple for nested dict keys
+    extra_keys = ('peer-group', 'local-as', 'local-address',
+                  ('bgp-option-information', 'export-policy'),
+                  ('bgp-option-information', 'import-policy'),
+                  ('bgp-bfd', 'bfd-configuration-state')
+                  )
     return format_peers(result_json['bgp-information'][0]['bgp-peer'], extra_keys)
 
 
@@ -462,7 +464,7 @@ def get_junos_bgp_summary(remote_host: RemoteHosts, print_output: bool = False) 
                                        print_output=print_output,
                                        print_progress_bars=False)
 
-    result_json = parse_results(results_raw, json_output=True, dry_run=remote_host.dry_run)
+    result_json = parse_results(results_raw, json_output=True)
     # Even if the peer is not configured some json is returned
     if not result_json or 'bgp-peer' not in result_json['bgp-information'][0]:
         # This should never happen as all routers have BGP
@@ -476,24 +478,43 @@ def get_junos_bgp_summary(remote_host: RemoteHosts, print_output: bool = False) 
     return format_peers(bgp_peers, ('elapsed-time',))
 
 
-def format_peers(bgp_peers: dict, extra_keys: tuple = ()) -> dict:
+def _strip_port(value: str) -> IPv4Address | IPv6Address:
+    """Convert '192.0.2.1+179' to IPv4Address('192.0.2.1')."""
+    return ip_address(value.split('+')[0])
+
+
+CONVERTERS: dict[str, Callable[[str], Any]] = {
+    # Cast from string to int
+    'peer-as': int,
+    'local-as': int,
+    'local-address': _strip_port,
+    # transform the strings to bool
+    'bfd-configuration-state': {'enabled': True, 'disabled': False}.get,
+}
+
+
+def format_peers(bgp_peers: list[dict], extra_keys: tuple = ()) -> dict:
     """Mangle Junos BGP JSON output into a more friendly dict."""
     formatted_peers: dict = defaultdict(dict)
 
     keys = ('description', 'peer-state', 'peer-as')
     for bgp_peer in bgp_peers:
-        peer_address = ip_address(bgp_peer['peer-address'][0]['data'].split('+')[0])
-        for key in (keys + extra_keys):
+        peer_address = _strip_port(bgp_peer['peer-address'][0]['data'])
+        # key can be a string or a tuple in case of nested dicts
+        for key in keys + extra_keys:
+            path = key if isinstance(key, tuple) else (key,)
+            name = path[-1]
             try:
-                data = bgp_peer.get(key)[0].get('data')
-                if key in ('peer-as', 'local-as'):
-                    formatted_peers[peer_address][key] = int(data)
-                elif key in ('local-address',):
-                    formatted_peers[peer_address][key] = ip_address(data.split('+')[0])
-                else:
-                    formatted_peers[peer_address][key] = data
-            except TypeError:
+                node = bgp_peer
+                for k in path:
+                    node = node[k][0]
+                data = node['data']
+            except (KeyError, IndexError):
                 logger.error("Key '%s' not present in returned data for %s", key, peer_address)
+                continue
+            convert = CONVERTERS.get(name)
+            formatted_peers[peer_address][name] = convert(data) if convert else data
+
     return formatted_peers
 
 
