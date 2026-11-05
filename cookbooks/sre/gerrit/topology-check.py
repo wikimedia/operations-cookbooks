@@ -4,6 +4,7 @@ This cookbook manages Gerrit sanity checks.
 it checks:
     - users running Gerrit
     - liveliness of the systemd unit
+    - gerrit.service is loaded only from the unit puppet manages
     - DNS
     - replica status of the hosts
 It is first intended as a helper cookbook for sre.gerrit.failover
@@ -21,6 +22,7 @@ from wmflib.dns import Dns
 from wmflib.interactive import ensure_shell_is_durable
 
 from cookbooks.sre import CookbookBase, CookbookRunnerBase
+from cookbooks.sre.gerrit import check_unit_is_puppet_managed, has_replica_flag
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +119,7 @@ class TopologyCheckerRunner(CookbookRunnerBase):
 
         if self.args.systemd:
             self.host = spicerack.remote().query(f"{args.host}.*")
-            if not self._has_replica_flag(self.host):
+            if not has_replica_flag(self.host):
                 raise RuntimeError(f"{self.host.hosts[0]} has NO replica flag.")
             raise CookbookInitSuccess(f"{self.host.hosts[0]} has a replica flag.")
 
@@ -214,10 +216,15 @@ class TopologyCheckerRunner(CookbookRunnerBase):
             if not self._is_unit_active(host):
                 self._record_error(f"gerrit.service is not active on {host.hosts[0]}")
 
-        # 2. Replica flag appears only on replica
-        if not self._has_replica_flag(self.replica):
+        # 2. Replica flag appears only on replica, in the unit puppet manages
+        for host in (self.src, self.replica):
+            try:
+                check_unit_is_puppet_managed(host)
+            except RuntimeError as e:
+                self._record_error(str(e))
+        if not has_replica_flag(self.replica):
             self._record_error("Replica host is missing the 'replica' flag in systemd unit.")
-        if self._has_replica_flag(self.src):
+        if has_replica_flag(self.src):
             self._record_error("Source host unexpectedly carries a 'replica' flag.")
 
         # 3. DNS consistency across hosts
@@ -257,24 +264,6 @@ class TopologyCheckerRunner(CookbookRunnerBase):
         state = result[0][1].message().decode().strip()
         logger.debug("%s: gerrit.service → %s", host.hosts[0], state)
         return state == "active"
-
-    def _has_replica_flag(self, host) -> bool:
-        cmd = (
-            "grep -q replica "
-            "/etc/systemd/system/multi-user.target.wants/gerrit.service "
-            "&& echo FOUND || echo MISSING"
-        )
-        result = list(
-            host.run_sync(
-                cmd,
-                is_safe=True,
-                print_progress_bars=False,
-                print_output=False,
-            )
-        )
-        flag = result[0][1].message().decode().strip()
-        logger.debug("%s: replica flag → %s", host.hosts[0], flag)
-        return flag == "FOUND"
 
     def _dig(self, host, fqdn: str) -> str:
         result = list(
