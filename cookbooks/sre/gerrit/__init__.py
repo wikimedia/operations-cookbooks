@@ -10,6 +10,8 @@ GERRIT_DIRS = ['All-Users',
                'git',
                'plugins',
                'replication']
+TARGET_ALERTS = "GerritHAProxyServiceUnavailable|GerritHAProxyBackendUnavailable"
+TARGET_ALERTS_MATCHERS = [{'name': 'alertname', 'value': TARGET_ALERTS, 'isRegex': True}]
 
 
 def unit_property(host, prop: str) -> str:
@@ -23,6 +25,11 @@ def unit_property(host, prop: str) -> str:
     if result is None:
         raise RuntimeError(f"No output from systemctl show -p {prop} on {host}")
     return result[1].message().decode().strip()
+
+
+def hiera_value(puppet_server, fqdn: str, key: str) -> str:
+    """Return the value of a hiera key for a host, as the last line of a puppet lookup."""
+    return puppet_server.hiera_lookup(fqdn, key).splitlines()[-1].strip()
 
 
 def has_replica_flag(host) -> bool:

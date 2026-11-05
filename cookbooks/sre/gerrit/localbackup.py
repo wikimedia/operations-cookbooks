@@ -118,7 +118,6 @@ class LocalBackupRunner(CookbookRunnerBase):
                 print_output=False,
             )
 
-            # Same rsync flags as in the failover cookbook.
             if not self.spicerack.dry_run:
                 rsync_cmd = (
                     "/usr/bin/rsync -av --delete-before "

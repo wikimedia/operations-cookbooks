@@ -10,10 +10,9 @@ from argparse import ArgumentParser
 from wmflib.interactive import ask_confirmation, ensure_shell_is_durable
 
 from cookbooks.sre import CookbookBase, CookbookRunnerBase
+from cookbooks.sre.gerrit import TARGET_ALERTS_MATCHERS, hiera_value
 
 logger = logging.getLogger(__name__)
-
-TARGET_ALERTS = "GerritHAProxyServiceUnavailable|GerritHAProxyBackendUnavailable"
 
 
 class Reboot(CookbookBase):
@@ -55,10 +54,7 @@ class RebootRunner(CookbookRunnerBase):
         self.message = f"Rebooting Gerrit on {args.host}"
         self.reason = self.spicerack.admin_reason(reason=self.message, task_id=self.args.task_id)
         self.puppetserver = spicerack.puppet_server()
-        self.cluster_primary = self.puppetserver.hiera_lookup(
-            self.target_host.fqdn,
-            "profile::gerrit::active_host",
-        ).splitlines()[-1].strip()
+        self.cluster_primary = hiera_value(self.puppetserver, self.target_host.fqdn, "profile::gerrit::active_host")
 
         if self.cluster_primary != self.target_host.fqdn:
             raise RuntimeError(
@@ -85,13 +81,9 @@ class RebootRunner(CookbookRunnerBase):
         """Entrypoint to execute cookbook."""
         alertmanager = self.spicerack.alertmanager()
 
-        matchers = [
-            {'name': 'alertname', 'value': TARGET_ALERTS, 'isRegex': True}
-        ]
-
         logger.info("Setting downtime for %s", self.args.host)
 
-        with alertmanager.downtimed(reason=self.reason, matchers=matchers):
+        with alertmanager.downtimed(reason=self.reason, matchers=TARGET_ALERTS_MATCHERS):
             ask_confirmation(
                 f"About to reboot Gerrit on {self.args.host}. "
                 "Full downtime active (Host + Alertmanager). Proceed?"

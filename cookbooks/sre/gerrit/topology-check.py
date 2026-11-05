@@ -7,7 +7,7 @@ it checks:
     - gerrit.service is loaded only from the unit puppet manages
     - DNS
     - replica status of the hosts
-It is first intended as a helper cookbook for sre.gerrit.failover
+It is first intended as a helper cookbook for sre.gerrit.switchover
 It can also be used as a standalone cookbook to make sure the configuration
 is at an expected state before/after any Gerrit operation
 """
@@ -22,7 +22,7 @@ from wmflib.dns import Dns
 from wmflib.interactive import ensure_shell_is_durable
 
 from cookbooks.sre import CookbookBase, CookbookRunnerBase
-from cookbooks.sre.gerrit import check_unit_is_puppet_managed, has_replica_flag
+from cookbooks.sre.gerrit import check_unit_is_puppet_managed, has_replica_flag, hiera_value, unit_property
 
 logger = logging.getLogger(__name__)
 
@@ -127,12 +127,8 @@ class TopologyCheckerRunner(CookbookRunnerBase):
         self.src = spicerack.remote().query(f"{args.source}.*")
         self.replica = spicerack.remote().query(f"{args.replica}.*")
         puppet = spicerack.puppet_server()
-        self.src_user = (
-            puppet.hiera_lookup(self.src.hosts[0], "profile::gerrit::daemon_user").splitlines()[-1]
-        )
-        self.replica_user = (
-            puppet.hiera_lookup(self.replica.hosts[0], "profile::gerrit::daemon_user").splitlines()[-1]
-        )
+        self.src_user = hiera_value(puppet, self.src.hosts[0], "profile::gerrit::daemon_user")
+        self.replica_user = hiera_value(puppet, self.replica.hosts[0], "profile::gerrit::daemon_user")
         self.service_cname = self.dns.resolve_cname("gerrit.discovery.wmnet")
         logger.info("Authoritative CNAME record for gerrit.discovery.wmnet: %s", self.service_cname)
 
@@ -213,7 +209,7 @@ class TopologyCheckerRunner(CookbookRunnerBase):
 
         # 1. gerrit.service is active on both hosts
         for host in (self.src, self.replica):
-            if not self._is_unit_active(host):
+            if unit_property(host, "ActiveState") != "active":
                 self._record_error(f"gerrit.service is not active on {host.hosts[0]}")
 
         # 2. Replica flag appears only on replica, in the unit puppet manages
@@ -251,19 +247,6 @@ class TopologyCheckerRunner(CookbookRunnerBase):
             logger.error(message)
         else:
             raise RuntimeError(message)
-
-    def _is_unit_active(self, host) -> bool:
-        result = list(
-            host.run_sync(
-                "systemctl show -p ActiveState --value gerrit.service",
-                is_safe=True,
-                print_progress_bars=False,
-                print_output=False,
-            )
-        )
-        state = result[0][1].message().decode().strip()
-        logger.debug("%s: gerrit.service → %s", host.hosts[0], state)
-        return state == "active"
 
     def _dig(self, host, fqdn: str) -> str:
         result = list(

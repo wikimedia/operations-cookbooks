@@ -12,10 +12,9 @@ from spicerack.alertmanager import AlertmanagerError
 from wmflib.interactive import ask_confirmation, ensure_shell_is_durable
 
 from cookbooks.sre import CookbookBase, CookbookRunnerBase
+from cookbooks.sre.gerrit import TARGET_ALERTS, TARGET_ALERTS_MATCHERS
 
 logger = logging.getLogger(__name__)
-
-TARGET_ALERTS = "GerritHAProxyServiceUnavailable|GerritHAProxyBackendUnavailable"
 
 
 class Restart(CookbookBase):
@@ -81,14 +80,10 @@ class RestartRunner(CookbookRunnerBase):
         """Entrypoint to execute cookbook."""
         alertmanager = self.spicerack.alertmanager()
 
-        matchers = [
-            {'name': 'alertname', 'value': TARGET_ALERTS, 'isRegex': True}
-        ]
-
         logger.info("Setting downtime for %s", self.args.host)
         with self.target_host.alerting().downtimed(self.reason):
             try:
-                with alertmanager.downtimed(reason=self.reason, matchers=matchers):
+                with alertmanager.downtimed(reason=self.reason, matchers=TARGET_ALERTS_MATCHERS):
                     ask_confirmation(
                         f"About to restart Gerrit on {self.args.host}. "
                         "Full downtime active (Host + Alertmanager). Proceed?"

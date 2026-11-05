@@ -8,7 +8,7 @@ from argparse import ArgumentParser
 from wmflib.interactive import ensure_shell_is_durable, ask_input
 from cookbooks.sre import CookbookBase, CookbookRunnerBase
 
-from . import GERRIT_DIR_PREFIX
+from . import GERRIT_DIR_PREFIX, hiera_value
 
 logger = logging.getLogger(__name__)
 
@@ -99,18 +99,16 @@ class SyncInstancesRunner(CookbookRunnerBase):
         # For hiera lookups
         self.puppetserver = spicerack.puppet_server()
         # Hieradata lookups
-        self.target_gerrit_user = self.puppetserver.hiera_lookup(
-            self.switch_to_host.hosts[0],
-            "profile::gerrit::daemon_user",
-        ).splitlines()[-1]
+        self.target_gerrit_user = hiera_value(
+            self.puppetserver, self.switch_to_host.hosts[0], "profile::gerrit::daemon_user"
+        )
         logger.info("Retrieved target Gerrit user: %s", self.target_gerrit_user)
 
         expected_gerrit_site = GERRIT_DIR_PREFIX.rstrip("/")
 
-        self.source_gerrit_site = self.puppetserver.hiera_lookup(
-            self.switch_from_host.hosts[0],
-            "profile::gerrit::gerrit_site",
-        ).splitlines()[-1]
+        self.source_gerrit_site = hiera_value(
+            self.puppetserver, self.switch_from_host.hosts[0], "profile::gerrit::gerrit_site"
+        )
         logger.info("Retrieved source Gerrit site: %s", self.source_gerrit_site)
         if self.source_gerrit_site.rstrip("/") != expected_gerrit_site:
             logger.warning(
@@ -120,10 +118,9 @@ class SyncInstancesRunner(CookbookRunnerBase):
             )
             raise RuntimeError("Refusing to continue with mismatched source Gerrit paths.")
 
-        self.target_gerrit_site = self.puppetserver.hiera_lookup(
-            self.switch_to_host.hosts[0],
-            "profile::gerrit::gerrit_site",
-        ).splitlines()[-1]
+        self.target_gerrit_site = hiera_value(
+            self.puppetserver, self.switch_to_host.hosts[0], "profile::gerrit::gerrit_site"
+        )
         logger.info("Retrieved target Gerrit site: %s", self.target_gerrit_site)
         if self.target_gerrit_site.rstrip("/") != expected_gerrit_site:
             logger.warning(
@@ -134,10 +131,9 @@ class SyncInstancesRunner(CookbookRunnerBase):
             raise RuntimeError("Refusing to continue with mismatched target Gerrit paths.")
 
         # Used when we want to exclude the Git data dir if we trust replication
-        self.src_git_dir = self.puppetserver.hiera_lookup(
-            self.switch_from_host.hosts[0],
-            "profile::gerrit::git_dir",
-        ).splitlines()[-1]
+        self.src_git_dir = hiera_value(
+            self.puppetserver, self.switch_from_host.hosts[0], "profile::gerrit::git_dir"
+        )
         logger.info(
             "Retrieved source Gerrit data dir for potential rsync exclusion: %s",
             self.src_git_dir,

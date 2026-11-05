@@ -78,8 +78,8 @@ class GerritReadOnlyToggleRunner(CookbookRunnerBase):
     def run(self) -> None:
         """Entrypoint to execute cookbook."""
         if self.args.toggle == "on":
-            ask_confirmation("Please confirm you want to make that instance read-only.")
+            ask_confirmation(f"Please confirm you want to make {self.host} read-only.")
             self.enable_gerrit_read_only_plugin()
         else:
-            ask_confirmation("Please confirm you want to make that instance read-write.")
+            ask_confirmation(f"Please confirm you want to make {self.host} read-write.")
             self.disable_gerrit_read_only_plugin()
