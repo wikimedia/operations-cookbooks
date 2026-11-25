@@ -45,7 +45,8 @@ LEGACY_VLANS = (
     'private1-c-codfw',
     'private1-d-codfw',
     'private1-eqsin',
-    'public1-eqsin'
+    'public1-eqsin',
+    'cloud-hosts1-eqiad',
 )
 
 
