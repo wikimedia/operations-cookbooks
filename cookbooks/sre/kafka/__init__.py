@@ -42,8 +42,12 @@ There are some things to keep into consideration:
    See https://phabricator.wikimedia.org/T399005
 """
 
-from spicerack.remote import RemoteHosts
+from datetime import timedelta
+
 from spicerack import Spicerack
+from spicerack.administrative import Reason
+from spicerack.remote import RemoteHosts
+from spicerack.alertmanager import Alertmanager
 
 __owner_team__ = "Data Platform"
 
@@ -85,3 +89,22 @@ def get_cluster_controller_host(spicerack: Spicerack, kafka_cluster_name: str) -
     raise RuntimeError(
         f"No registered broker matched the kafka cluster controller {cluster_state['controller_id']}"
     )
+
+
+def downtime_under_replicated_partition_monitor(
+    alertmanager: Alertmanager, cluster: str, duration: timedelta, reason: Reason
+) -> str:
+    """Downtime the monitor alerting for under-replicated partitions for a given kafka cluster"""
+    matchers_kv = {
+        "prometheus": "ops",
+        "site": cluster.split("-")[-1],
+        "alertname": "KafkaUnderReplicatedPartitions",
+        "kafka_cluster": cluster,
+    }
+    matchers = [{"name": k, "value": v, "isRegex": False, "isEqual": True} for k, v in matchers_kv.items()]
+    silence_id = alertmanager.downtime(
+        reason=reason,
+        matchers=matchers,  # type: ignore[arg-type]
+        duration=duration,
+    )
+    return silence_id
