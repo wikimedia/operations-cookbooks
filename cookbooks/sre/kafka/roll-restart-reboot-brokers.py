@@ -1,19 +1,27 @@
 """Restart all Kafka broker daemons in a cluster."""
 
 import logging
+import os
+import platform
+
 from argparse import ArgumentParser, Namespace
 from datetime import timedelta
 from functools import cached_property
 
 from cumin import nodeset
 from spicerack import Spicerack
+from spicerack.administrative import Reason
 from spicerack.decorators import retry
 from spicerack.remote import RemoteExecutionError, RemoteHosts
 from wmflib.interactive import ask_confirmation
 
 from cookbooks.sre import SREBatchBase, SREBatchRunnerBase
-from . import CLUSTER_CHOICES, get_cluster_controller_host, get_preferred_replica_election_command
-
+from . import (
+    CLUSTER_CHOICES,
+    get_cluster_controller_host,
+    get_preferred_replica_election_command,
+    downtime_under_replicated_partition_monitor,
+)
 
 logger = logging.getLogger(__name__)
 logging.getLogger("kafka").setLevel(logging.WARNING)
@@ -175,3 +183,24 @@ class RollingActionBrokersRunner(SREBatchRunnerBase):
                 f"source /etc/profile.d/kafka.sh; {self.preferred_replica_command}"
             )
         return scripts
+
+    def run(self) -> int:
+        """Perform rolling reboot servers in batches"""
+        alertmanager = self._spicerack.alertmanager()
+        if self._args.alias:
+            logger.info(f"Silencing under-replicated partitions monitor for cluster {self._args.alias}")
+            silence_id = downtime_under_replicated_partition_monitor(
+                alertmanager=alertmanager,
+                cluster=self._args.alias.replace("kafka-", ""),
+                duration=timedelta(hours=12),
+                reason=Reason(
+                    reason="Cluster rolling restart cookbook",
+                    hostname=platform.node(),
+                    username=os.getlogin(),
+                    task_id=None,
+                ),
+            )
+        out = super().run()
+        if self._args.alias:
+            alertmanager.remove_downtime(downtime_id=silence_id)
+        return out
