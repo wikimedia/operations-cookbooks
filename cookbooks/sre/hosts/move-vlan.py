@@ -233,6 +233,8 @@ class MoveVlanRunner(CookbookRunnerBase):  # pylint: disable=too-many-instance-a
                 f"sed -i 's|{self.pre_config[6]}|{self.post_config[6]}|g' /etc/network/interfaces",
                 (f"sed -i 's|{str(self.pre_config[4].ip).replace('.', ':')}|"
                  f"{str(self.post_config[4].ip).replace('.', ':')}|g' /etc/network/interfaces"),
+                (f"sed -i 's|via {self.pre_config[6].network[1]} |"
+                 f"via {self.post_config[6].network[1]} |g' /etc/network/interfaces"),
                 f"sed -i 's|{self.pre_config[4].ip}|{self.post_config[4].ip}|g' /etc/hosts",
                 (f"sed -i 's|{self.pre_config[4].network.network_address}|"
                  f"{self.post_config[4].network.network_address}|g' /etc/networks"),
