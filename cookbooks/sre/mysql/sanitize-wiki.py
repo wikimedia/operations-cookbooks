@@ -74,9 +74,9 @@ class SanitizeWiki(CookbookBase):
             action="store_true",
             help="Only perform checks without making changes",
         )
-        help_text = """Only perform grant permissions and create view database. This should be quicker than a \
-            typical run. It will skip checking existing needs for sanitization in dbs, and focus on the last steps \
-            as in https://wikitech.wikimedia.org/wiki/MariaDB/PII#Grant_Permissions_for_SQL_Views"""
+        help_text = """Only grant permissions and create the view database on the clouddb hosts. This skips \
+            redaction and all private data checks and drops on sanitarium and clouddb hosts, and only performs \
+            the last steps as in https://wikitech.wikimedia.org/wiki/MariaDB/PII#Grant_Permissions_for_SQL_Views"""
         group.add_argument(
             "--only-grant-and-view",
             action="store_true",
@@ -130,6 +130,11 @@ class SanitizeWikiRunner(CookbookRunnerBase):
 
     def run(self) -> None:
         """Execute the sanitization process."""
+        if self.only_grant_and_view:
+            self._grant_and_view()
+            self.logger.info("Permissions and view database set up for all wikis")
+            return
+
         if not self.check_only:
             step("clean_up", "Cleaning up data on sanitarium hosts")
             for wiki in self._wiki_names:
@@ -139,18 +144,11 @@ class SanitizeWikiRunner(CookbookRunnerBase):
             wikis = ", ".join(self._wiki_names)
             self._update_phab(f"Wikis {wikis} redacted")
 
-            if not self.only_grant_and_view:
-                self._check_and_drop_private_data_on_hosts(clouddbs=False)
-
-        self._check_and_drop_private_data_on_hosts(clouddbs=True)
+        self._check_and_drop_private_data_on_sanitarium()
+        self._check_private_data(self.clouddb_hosts, "check", "clouddb")
 
         if not self.check_only:
-            step("grant_and_view", "Grant permissions and create view database on clouddb")
-            for wiki in self._wiki_names:
-                self._setup_clouddb(wiki)
-
-            wikis = ", ".join(self._wiki_names)
-            self._update_phab(f"Wikis {wikis} set up on clouddb")
+            self._grant_and_view()
 
         self.logger.info("Sanitization completed for all wikis")
 
@@ -159,30 +157,32 @@ class SanitizeWikiRunner(CookbookRunnerBase):
             f"/usr/local/sbin/redact_sanitarium.sh -d {wiki_name} -S {self._san_sock_fn} | "
             f"/usr/local/bin/mysql -S {self._san_sock_fn}"
         )
-        if self.only_grant_and_view:
-            self.logger.info("Skipping redacting for %s", wiki_name)
-            return
-
         run(self.sanitarium_hosts, command)
 
-    def _check_and_drop_private_data_on_hosts(self, clouddbs=False) -> None:
-        step("check_priv", "Check private data on sanitarium")
+    def _check_private_data(self, hosts, slug: str, where: str) -> str:
+        """Run the (read-only) private data check on the given hosts and return the check command."""
+        step(slug, f"Check private data on {where}")
         check_command = f"/usr/local/sbin/check_private_data.py -S {self._san_sock_fn}"
-        run(self.sanitarium_hosts, check_command, is_safe=True)
+        run(hosts, check_command, is_safe=True)
+        return check_command
 
-        if not self.check_only:
-            ask_confirmation("Proceed with dropping private data?")
-            step("drop_privdata", "Drop private data")
-            drop_command = f"{check_command} | /usr/local/bin/mysql -S {self._san_sock_fn}"
-            run(self.sanitarium_hosts, drop_command)
-
-        if not clouddbs:
-            self.logger.info("Skipping checking on clouddbs.")
+    def _check_and_drop_private_data_on_sanitarium(self) -> None:
+        check_command = self._check_private_data(self.sanitarium_hosts, "check_priv", "sanitarium")
+        if self.check_only:
             return
 
-        if not self.only_grant_and_view:
-            step("check", "Check private data on clouddb")
-            run(self.clouddb_hosts, check_command)
+        ask_confirmation("Proceed with dropping private data?")
+        step("drop_privdata", "Drop private data")
+        drop_command = f"{check_command} | /usr/local/bin/mysql -S {self._san_sock_fn}"
+        run(self.sanitarium_hosts, drop_command)
+
+    def _grant_and_view(self) -> None:
+        step("grant_and_view", "Grant permissions and create view database on clouddb")
+        for wiki in self._wiki_names:
+            self._setup_clouddb(wiki)
+
+        wikis = ", ".join(self._wiki_names)
+        self._update_phab(f"Wikis {wikis} set up on clouddb")
 
     def _setup_clouddb(self, wiki_name: str) -> None:
         """Set up permissions and view database on clouddb hosts for a specific wiki."""
