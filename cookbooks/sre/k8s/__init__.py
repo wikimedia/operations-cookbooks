@@ -419,7 +419,7 @@ def host_expected_bgp_session_count(netbox_server: NetboxServer) -> int:
 def parse_k8s_version(version: str) -> Version:
     """Parse a Kubernetes version string (e.g. 'v1.31.4' or '1.31.4-1') into a Version object."""
     try:
-      return Version(version)
+        return Version(version)
     except InvalidVersion as e:
         raise RuntimeError(f"Unable to parse Kubernetes version '{version}'") from e
 
@@ -456,6 +456,15 @@ class K8sBatchBase(SREBatchBase, metaclass=ABCMeta):
             "--minimal-cordon",
             action="store_true",
             help="Only cordon the nodes that are to be rebooted, not all nodes in the taint group",
+        )
+
+        parser.add_argument(
+            "--force-batchsize",
+            action="store_true",
+            help=(
+                "Do not dynamically adjust the batch size. This is useful if you operate on a subsets of nodes in a "
+                "cluster since the size of the subset determines the dynamic batch size"
+            ),
         )
 
         return parser
@@ -591,10 +600,24 @@ class K8sBatchRunnerBase(SREBatchRunnerBase, metaclass=ABCMeta):
         self._k8s_node_action(node_name, "uncordon")
 
     def _batchsize(self, number_of_hosts: int) -> int:
-        """Adjust the batch size to be no more than 20% of the host in each node/taint group"""
+        """Adjust the batch size to be no more than 20% of the selected hosts in each node/taint group
+
+        FIXME: The batch size calculation should use the number of all hosts in a node/taint group
+               instead of just the selected ones. Unfortunately we don't have access to the
+               node/taint group when this method is called.
+        """
         orig_batchsize = super()._batchsize(number_of_hosts)
         batchsize = ceil(min(20 * number_of_hosts / 100, orig_batchsize))
         if batchsize != orig_batchsize:
+            if self._args.force_batchsize:
+                self.logger.warning(
+                    ("Skipping reduction of batchsize to %s due to small host group (%s hosts) "
+                     "since --force-batchsize is set"),
+                    batchsize,
+                    number_of_hosts,
+                )
+                return orig_batchsize
+
             self.logger.warning(
                 "Using reduced batchsize of %s due to small host group (%s hosts)",
                 batchsize,
