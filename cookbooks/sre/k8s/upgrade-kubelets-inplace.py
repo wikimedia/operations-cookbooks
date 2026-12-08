@@ -37,8 +37,9 @@ class UpgradeKubeletsInplace(K8sBatchBase):
         upgrade_kubelets
 
     Use a control-plane alias to upgrade the kubelet on the control plane.
-
     Exactly one upgrade action is required.
+
+    Use the optional --reboot flag to reboot the host instead of just restarting the daemonset pods.
     """
 
     batch_default = 1
@@ -53,6 +54,11 @@ class UpgradeKubeletsInplace(K8sBatchBase):
             "--target-version",
             required=True,
             help="Target Kubernetes version, for example 1.34.1",
+        )
+        parser.add_argument(
+            "--reboot",
+            action="store_true",
+            help="Reboot the host instead of just restart the kubelet pods",
         )
         return parser
 
@@ -111,11 +117,13 @@ class UpgradeKubeletInplaceRunner(K8sBatchRunnerBase):
             else:
                 raise RuntimeError(message)
 
+        reboot_note = " Hosts will be REBOOTED after the upgrade." if self._args.reboot else ""
+
         ask_confirmation(
             f"The cluster is running Kubernetes {server_version}. "
             f"Target version: {self.target_version}. "
             "Kubelet can be up to 3 minor versions older than the kube-apiserver and "
-            "must never be newer than the API server. "
+            f"must never be newer than the API server.{reboot_note} "
             "Proceed?"
         )
 
@@ -170,11 +178,17 @@ class UpgradeKubeletInplaceRunner(K8sBatchRunnerBase):
             except RemoteExecutionError as error:
                 raise RuntimeError(f"Failed to delete daemonset pods on host {hostname}") from error
 
-    def _upgrade_kubelets_action(self, hosts: RemoteHosts, _: Reason) -> None:
+    def _upgrade_kubelets_action(self, hosts: RemoteHosts, reason: Reason) -> None:
         """Called by the inherited batch runner after pre_action drains node."""
         self.install_node_package(hosts)
+        # Check host early to fail before potential reboots
         self.wait_for_ready(hosts)
-        self.restart_daemonset_pods(hosts)
+
+        if self._args.reboot:
+            logger.info("Rebooting hosts to force pod re-creation on new kubelet...")
+            super()._reboot_action(hosts, reason)
+        else:
+            self.restart_daemonset_pods(hosts)
 
     def run(self) -> int:
         """Run kubelets batch upgrade."""
