@@ -33,6 +33,7 @@ class SyncBgpNetbox(CookbookBase):
     Usage example:
         cookbook sre.network.sync-bgp-netbox --group Transit4 show cr3-ulsfo
         cookbook sre.network.sync-bgp-netbox sync cr3-ulsfo
+        cookbook sre.network.sync-bgp-netbox --instance next sync cr3-ulsfo
 
     """
 
@@ -42,6 +43,13 @@ class SyncBgpNetbox(CookbookBase):
         parser.add_argument("action", help="Action to perform", choices=["show", "sync"])
         parser.add_argument("device", help="Short hostname.")
         parser.add_argument("--group", type=str, help="BGP group (IX4, Transit6...)")
+        # No choices: Spicerack validates the instance name against its config.
+        # The default mirrors spicerack.netbox(), which connects to production when no instance is given.
+        parser.add_argument(
+            "--instance",
+            default="production",
+            help="Netbox instance to use, e.g. production or next (default: %(default)s)",
+        )
         return parser
 
     def get_runner(self, args):
@@ -57,8 +65,8 @@ class SyncBgpNetboxRunner(CookbookRunnerBase):
         self.args = args
         self.device = args.device
         self.dry_run = spicerack.dry_run
-        # For now hadcode the Netbox next instance, later on probably make it an argument
-        self.netbox = spicerack.netbox(instance="next", read_write=True)
+        logger.info("Connecting to the Netbox %s instance.", args.instance)
+        self.netbox = spicerack.netbox(instance=args.instance, read_write=True)
         self.remote = spicerack.remote()
 
         self.netbox_device = self.netbox.api.dcim.devices.get(name=self.device)
