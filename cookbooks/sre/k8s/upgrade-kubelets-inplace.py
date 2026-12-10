@@ -186,7 +186,7 @@ class UpgradeKubeletInplaceRunner(K8sBatchRunnerBase):
 
         if self._args.reboot:
             logger.info("Rebooting hosts to force pod re-creation on new kubelet...")
-            super()._reboot_action(hosts, reason)
+            self._reboot_action(hosts, reason)
         else:
             self.restart_daemonset_pods(hosts)
 
