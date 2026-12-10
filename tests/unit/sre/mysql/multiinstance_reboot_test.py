@@ -99,6 +99,7 @@ def test_run_clouddb_multiinstance(caplog, mocker):
     args = Namespace(
         query="clouddb*",
         repool=True,
+        skip_safety_checks=True,
         upgrade=True,
         task_id="T12345",
         reason="Rebooting",
@@ -107,6 +108,7 @@ def test_run_clouddb_multiinstance(caplog, mocker):
     runner.run()
 
     exp = """\
+INFO Excluding the following: A:db-section-ms1,A:db-section-ms2,A:db-section-ms3,A:db-section-pc1,A:db-section-pc2,A:db-section-pc3,A:db-section-pc4,A:db-section-pc5,A:db-section-pc6,A:db-section-pc7,A:db-section-pc8
 INFO Mock-running 'confctl update_objects {'pooled': 'no'},[name="clouddb1001.eqiad.wmnet"]'
 INFO Mock-running '/usr/local/bin/mysql --socket /run/mysqld/mysqld.s1.sock --batch --execute "STOP SLAVE"'
 INFO Mock-running '/usr/bin/systemctl stop mariadb@s1.service'

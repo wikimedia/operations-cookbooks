@@ -17,6 +17,21 @@ from wmflib.interactive import ask_confirmation, ensure_shell_is_durable
 
 from cookbooks.sre import PHABRICATOR_BOT_CONFIG_FILE
 
+EXCLUSIONS = (
+    "A:db-section-ms1",
+    "A:db-section-ms2",
+    "A:db-section-ms3",
+    "A:db-section-pc1",
+    "A:db-section-pc2",
+    "A:db-section-pc3",
+    "A:db-section-pc4",
+    "A:db-section-pc5",
+    "A:db-section-pc6",
+    "A:db-section-pc7",
+    "A:db-section-pc8",
+)
+
+
 log = logging.getLogger(__name__)
 
 def step(slug: str, msg: str) -> None:
@@ -65,6 +80,8 @@ class MultiinstanceReboot(CookbookBase):
         parser.add_argument("query", help="Cumin query to match the host(s) to act upon.")
         parser.add_argument("--upgrade", action="store_true", help="Run apt-get dist-upgrade before reboot")
         parser.add_argument("--repool", action="store_true", help="Repool host after reboot")
+        parser.add_argument("--skip-safety-checks", action="store_true",
+                            help="Skip checking for Icinga status when repooling")
         return parser
 
     def get_runner(self, args: Namespace) -> "MultiinstanceRebootRunner":
@@ -87,16 +104,22 @@ class MultiinstanceRebootRunner(CookbookRunnerBase):
         self.alerting_hosts = spicerack.alerting_hosts
         self.icinga_hosts = spicerack.icinga_hosts
         self.remote = spicerack.remote()
+        self.logger = logging.getLogger(__name__)
+
         query = "P{" + args.query + "} and A:db-all"
+        if EXCLUSIONS:  # TODO: safety-net for the moment
+            self.logger.info("Excluding the following: %s", ",".join(EXCLUSIONS))
+            query += f" and not ({' or '.join(EXCLUSIONS)})"
+
         self.hosts: RemoteHosts = spicerack.remote().query(query)
         self.puppet = spicerack.puppet
-        self.logger = logging.getLogger(__name__)
         self._dbctl = spicerack.dbctl()
         self._phab = spicerack.phabricator(PHABRICATOR_BOT_CONFIG_FILE)
         self._mysql = spicerack.mysql()
         self._run_cookbook = spicerack.run_cookbook
         self._do_upgrade = args.upgrade
         self._do_repool = args.repool
+        self._skip_safety_checks = args.skip_safety_checks and args.repool
         self.task_id = args.task_id
         self.admin_reason = spicerack.admin_reason(args.reason)
         self._confctl = spicerack.confctl("node")
@@ -153,10 +176,15 @@ class MultiinstanceRebootRunner(CookbookRunnerBase):
             if self._is_clouddb(hostname):
                 self._repool_clouddb(_fqdn(host))
             elif self._is_in_dbctl(hostname):
+                args = []
+
+                if self._skip_safety_checks:
+                    args.append("--skip-safety-checks")
+
                 if self.task_id:
-                    args = ["--reason", reason, "--task-id", self.task_id, hostname]
+                    args.extend(["--reason", reason, "--task-id", self.task_id, hostname])
                 else:
-                    args = ["--reason", reason, hostname]
+                    args.extend(["--reason", reason, hostname])
 
                 self._run_cookbook("sre.mysql.pool", args, confirm=True)
         else:
