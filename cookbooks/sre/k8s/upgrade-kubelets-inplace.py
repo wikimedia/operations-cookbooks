@@ -43,7 +43,7 @@ class UpgradeKubeletsInplace(K8sBatchBase):
     """
 
     batch_default = 1
-    batch_max = 6
+    batch_max = 15
     valid_actions = ("upgrade_kubelets",)
     argument_reason_required = True
 
