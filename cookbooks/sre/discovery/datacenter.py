@@ -420,7 +420,7 @@ class DiscoveryDcRouteRunner(CookbookRunnerBase):
         desired_state: set[str] = current_state.copy()
         if pool:
             # If we're pooling the current datacenter, we want it to be the only datacenter pooled in the end.
-            desired_state = set(self.datacenter)
+            desired_state = {self.datacenter}
         else:
             # If depooling, we just remove the current datacenter from the desired state.
             # If desired_state ends up empty, _skip_or_move will be called.
